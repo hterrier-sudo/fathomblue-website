@@ -9,6 +9,8 @@
   const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_Ni9MwlXCEM5L2A8gZJQJcw_5tFUAkTT'
   const REQUEST_TIMEOUT_MS = 20000
 
+  let activeRequest = null // the running request's AbortController
+
   /* Returns { status, code, data }. Status 0 means no readable response. */
   const authRequest = async (method, path, body, accessToken) => {
     const headers = { apikey: SUPABASE_PUBLISHABLE_KEY }
@@ -16,6 +18,7 @@
     if (accessToken) headers.Authorization = `Bearer ${accessToken}`
 
     const controller = new AbortController()
+    activeRequest = controller
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
     let status = 0
     let data = null
@@ -169,6 +172,11 @@
     let tokenHash = ''
     let accessToken = ''
     const unconfirmed = new Set() // passwords sent without a usable answer
+    let maybeChanged = false // like unconfirmed, but survives leaving the page
+    let sending = false // a password change is on its way
+    let finishing = false // the password has changed, signing out
+    let visit = 0 // goes up when the page is left, so a running change stops
+    let cleared = false // the form was cleared because the page was left
     let busy = false
 
     const clearSecrets = () => {
@@ -186,7 +194,7 @@
     /* Never says only that the link failed while a password change is unconfirmed */
     const showInvalid = () => {
       clearSecrets()
-      invalidText.textContent = unconfirmed.size
+      invalidText.textContent = maybeChanged
         ? "We couldn't confirm that your password changed. Try signing in to the Fathom Blue app with the new password you chose, or request a new reset link."
         : invalidLinkText
       show(invalidView)
@@ -197,6 +205,7 @@
     const readToken = () => {
       const token = new URLSearchParams(window.location.hash.slice(1)).get('token_hash') || ''
       history.replaceState(null, '', window.location.pathname)
+      cleared = false
       clearSecrets()
       clearInvalid(password)
       clearInvalid(confirm)
@@ -228,6 +237,8 @@
     }
 
     const finish = async () => {
+      finishing = true
+      maybeChanged = false
       const res = await authRequest('POST', 'logout?scope=global', null, accessToken)
       clearSecrets()
       unconfirmed.clear()
@@ -236,14 +247,17 @@
       else doneView.setAttribute('aria-describedby', 'signOutWarning')
       show(doneView)
       doneView.focus()
+      finishing = false
     }
 
     const changePassword = async () => {
       const newPassword = password.value
+      const thisVisit = visit
 
       // The token works once: after a successful verify, retries reuse the session
       if (!accessToken) {
         const res = await authRequest('POST', 'verify', { type: 'recovery', token_hash: tokenHash })
+        if (visit !== thisVisit) return
         if (res.status === 403 || res.code === 'otp_expired') {
           showInvalid()
           invalidView.focus()
@@ -266,7 +280,10 @@
         tokenHash = ''
       }
 
+      sending = true
       const res = await authRequest('PUT', 'user', { password: newPassword }, accessToken)
+      sending = false
+      if (visit !== thisVisit) return
 
       // If any earlier try with this password went unconfirmed, "same password"
       // means it is already the current one
@@ -274,19 +291,22 @@
         await finish()
         return
       }
-      if (isLost(res)) unconfirmed.add(newPassword)
+      if (isLost(res)) {
+        unconfirmed.add(newPassword)
+        maybeChanged = true
+      }
 
       if (res.code === 'same_password') {
         failField(password, 'Choose a password that is different from your current one.')
       } else if (res.code === 'weak_password') {
         failField(password, 'That password is too easy to guess. Choose a stronger one.' +
-          (unconfirmed.size ? ' Your earlier try may have worked.' : ''))
+          (maybeChanged ? ' Your earlier try may have worked.' : ''))
       } else if (res.status === 401 || res.status === 403) {
         showInvalid()
         invalidView.focus()
       } else if (res.status === 429) {
         fail('Too many attempts. Wait a minute and try again.')
-      } else if (unconfirmed.size) {
+      } else if (maybeChanged) {
         fail("We couldn't confirm that your password changed. Press Change password to try again, or contact hello@fathomblueco.com.")
       } else {
         fail("We couldn't change your password. Try again, or contact hello@fathomblueco.com.")
@@ -328,6 +348,28 @@
       readToken()
       if (formView.hidden) invalidView.focus()
       else password.focus()
+    })
+
+    // Leaving the page, not switching tab or app: nothing typed or in memory may
+    // come back if the browser restores the page from its back/forward cache
+    window.addEventListener('pagehide', () => {
+      if (!finishing && !formView.hidden) {
+        cleared = true
+        visit += 1
+        if (sending) maybeChanged = true
+        if (busy && activeRequest) activeRequest.abort()
+      }
+      clearSecrets()
+      unconfirmed.clear()
+    })
+
+    window.addEventListener('pageshow', (event) => {
+      if (!event.persisted || !cleared) return
+      invalidText.textContent = maybeChanged
+        ? "We couldn't confirm that your password changed. Try signing in to the Fathom Blue app with the new password you chose. If that doesn't work, open the link in your email again or request a new one."
+        : 'For your security, this page was cleared when you left it. Open the link in your email again or request a new one.'
+      show(invalidView)
+      invalidView.focus()
     })
 
     readToken()

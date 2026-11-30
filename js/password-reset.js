@@ -5,13 +5,13 @@
   'use strict'
 
   const SUPABASE_URL = 'https://jndfzjbixgxytbufqsgd.supabase.co'
-  // Public anon key, same as js/main.js: change both together
-  const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImpuZGZ6amJpeGd4eXRidWZxc2dkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzU2NDA3MzgsImV4cCI6MjA5MTIxNjczOH0.e1WKymgmWVk9XFyENZSJbRuremyVipigHzkKo1HSme0'
+  // Public by design. Only ever sent as apikey, never as a Bearer token
+  const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_Ni9MwlXCEM5L2A8gZJQJcw_5tFUAkTT'
   const REQUEST_TIMEOUT_MS = 20000
 
   /* Returns { status, code, data }. Status 0 means no readable response. */
   const authRequest = async (method, path, body, accessToken) => {
-    const headers = { apikey: SUPABASE_ANON_KEY }
+    const headers = { apikey: SUPABASE_PUBLISHABLE_KEY }
     if (body) headers['Content-Type'] = 'application/json'
     if (accessToken) headers.Authorization = `Bearer ${accessToken}`
 
@@ -47,9 +47,35 @@
 
   const isOk = (res) => res.status >= 200 && res.status < 300
 
-  const setMessage = (el, type, text) => {
+  // No usable answer: the server may or may not have done what was asked
+  const isLost = (res) => res.status === 0 || res.status === 408 || res.status >= 500
+
+  const setMessage = (el, type, text, link) => {
     el.className = `reset__message reset__message--${type}`
     el.textContent = text
+    if (!link) return
+    const a = document.createElement('a')
+    a.href = link.href
+    a.textContent = link.text
+    el.append(' ', a)
+  }
+
+  /* Ties the error text to the field, so moving focus there reads it out */
+  const setInvalid = (field, message) => {
+    field.setAttribute('aria-invalid', 'true')
+    field.setAttribute('aria-describedby', message.id)
+    field.focus()
+  }
+
+  const clearInvalid = (field) => {
+    field.removeAttribute('aria-invalid')
+    field.removeAttribute('aria-describedby')
+  }
+
+  /* Looks and acts disabled but keeps keyboard focus, unlike the disabled attribute */
+  const setBusy = (button, inputs, on) => {
+    button.setAttribute('aria-disabled', String(on))
+    for (const input of inputs) input.readOnly = on
   }
 
   /* ---------- forgot-password.html ---------- */
@@ -64,11 +90,16 @@
 
     const unlock = () => {
       busy = false
+      setBusy(button, [input], false)
       button.disabled = false
       button.textContent = label
     }
 
     const startCooldown = () => {
+      // Disabling a focused button loses focus, and its countdown would be read out
+      if (document.activeElement === button) message.focus()
+      setBusy(button, [input], false)
+      button.disabled = true
       const end = Date.now() + COOLDOWN_MS
       const tick = () => {
         const left = Math.ceil((end - Date.now()) / 1000)
@@ -86,17 +117,18 @@
       event.preventDefault()
       if (busy) return
 
+      clearInvalid(input)
       const email = input.value.trim()
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         setMessage(message, 'error', 'Enter a valid email address.')
-        input.focus()
+        setInvalid(input, message)
         return
       }
 
       busy = true
-      button.disabled = true
+      setBusy(button, [input], true)
       button.textContent = 'Sending…'
-      setMessage(message, 'info', '')
+      setMessage(message, 'info', 'Sending your request…')
 
       const res = await authRequest('POST', 'recover', { email })
 
@@ -126,30 +158,37 @@
     const formView = document.getElementById('resetFormView')
     const invalidView = document.getElementById('resetInvalidView')
     const doneView = document.getElementById('resetDoneView')
+    const invalidText = document.getElementById('resetInvalidText')
     const signOutWarning = document.getElementById('signOutWarning')
     const label = button.textContent
+    const invalidLinkText = invalidText.textContent
+    const NEW_LINK = { href: 'forgot-password.html', text: 'Request a new reset link' }
     const MIN_CHARS = 10
     const MAX = 72 // Supabase counts bytes, so accented letters and emoji use more than one
 
     let tokenHash = ''
     let accessToken = ''
-    let uncertainPassword = '' // sent, but the result is unknown
+    const unconfirmed = new Set() // passwords sent without a usable answer
     let busy = false
 
     const clearSecrets = () => {
       tokenHash = ''
       accessToken = ''
-      uncertainPassword = ''
       password.value = ''
       confirm.value = ''
     }
 
     const show = (view) => {
       for (const el of [formView, invalidView, doneView]) el.hidden = el !== view
+      fields.disabled = view !== formView
     }
 
+    /* Never says only that the link failed while a password change is unconfirmed */
     const showInvalid = () => {
       clearSecrets()
+      invalidText.textContent = unconfirmed.size
+        ? "We couldn't confirm that your password changed. Try signing in to the Fathom Blue app with the new password you chose, or request a new reset link."
+        : invalidLinkText
       show(invalidView)
     }
 
@@ -159,13 +198,14 @@
       const token = new URLSearchParams(window.location.hash.slice(1)).get('token_hash') || ''
       history.replaceState(null, '', window.location.pathname)
       clearSecrets()
+      clearInvalid(password)
+      clearInvalid(confirm)
       setMessage(message, 'info', '')
       if (!/^[A-Za-z0-9_-]{16,256}$/.test(token)) {
         showInvalid()
         return
       }
       tokenHash = token
-      fields.disabled = false
       show(formView)
     }
 
@@ -180,13 +220,22 @@
       return null
     }
 
-    const fail = (text) => setMessage(message, 'error', text)
+    const fail = (text, link) => setMessage(message, 'error', text, link)
+
+    const failField = (field, text) => {
+      fail(text)
+      setInvalid(field, message)
+    }
 
     const finish = async () => {
       const res = await authRequest('POST', 'logout?scope=global', null, accessToken)
       clearSecrets()
+      unconfirmed.clear()
       signOutWarning.hidden = isOk(res)
+      if (isOk(res)) doneView.removeAttribute('aria-describedby')
+      else doneView.setAttribute('aria-describedby', 'signOutWarning')
       show(doneView)
+      doneView.focus()
     }
 
     const changePassword = async () => {
@@ -197,38 +246,48 @@
         const res = await authRequest('POST', 'verify', { type: 'recovery', token_hash: tokenHash })
         if (res.status === 403 || res.code === 'otp_expired') {
           showInvalid()
+          invalidView.focus()
           return
         }
         if (res.status === 429) {
           fail('Too many attempts. Wait a minute and try again.')
           return
         }
-        if (!isOk(res) || !res.data || typeof res.data.access_token !== 'string' || !res.data.access_token) {
+        const token = isOk(res) && res.data && typeof res.data.access_token === 'string' ? res.data.access_token : ''
+        if (!token && (isLost(res) || isOk(res))) {
+          fail("We couldn't confirm your reset link, and it may already be used. Try again once. If that doesn't work, you need a new link.", NEW_LINK)
+          return
+        }
+        if (!token) {
           fail("We couldn't check your reset link. Check your connection and try again.")
           return
         }
-        accessToken = res.data.access_token
+        accessToken = token
         tokenHash = ''
       }
 
       const res = await authRequest('PUT', 'user', { password: newPassword }, accessToken)
 
-      // If an earlier try with this password lost its response, "same password"
+      // If any earlier try with this password went unconfirmed, "same password"
       // means it is already the current one
-      if (isOk(res) || (res.code === 'same_password' && newPassword === uncertainPassword)) {
+      if (isOk(res) || (res.code === 'same_password' && unconfirmed.has(newPassword))) {
         await finish()
         return
       }
-      if (res.status === 0 || res.status >= 500) uncertainPassword = newPassword
+      if (isLost(res)) unconfirmed.add(newPassword)
 
       if (res.code === 'same_password') {
-        fail('Choose a password that is different from your current one.')
+        failField(password, 'Choose a password that is different from your current one.')
       } else if (res.code === 'weak_password') {
-        fail('That password is too easy to guess. Choose a stronger one.')
+        failField(password, 'That password is too easy to guess. Choose a stronger one.' +
+          (unconfirmed.size ? ' Your earlier try may have worked.' : ''))
       } else if (res.status === 401 || res.status === 403) {
         showInvalid()
+        invalidView.focus()
       } else if (res.status === 429) {
         fail('Too many attempts. Wait a minute and try again.')
+      } else if (unconfirmed.size) {
+        fail("We couldn't confirm that your password changed. Press Change password to try again, or contact hello@fathomblueco.com.")
       } else {
         fail("We couldn't change your password. Try again, or contact hello@fathomblueco.com.")
       }
@@ -238,23 +297,24 @@
       event.preventDefault()
       if (busy) return
 
+      clearInvalid(password)
+      clearInvalid(confirm)
       const error = localError()
       if (error) {
-        fail(error[1])
-        error[0].focus()
+        failField(error[0], error[1])
         return
       }
 
       busy = true
-      fields.disabled = true
+      setBusy(button, [password, confirm], true)
       button.textContent = 'Changing…'
-      setMessage(message, 'info', '')
+      setMessage(message, 'info', 'Changing your password…')
 
       await changePassword()
 
       busy = false
+      setBusy(button, [password, confirm], false)
       button.textContent = label
-      fields.disabled = formView.hidden
     })
 
     // A second email link opened in this tab changes only the hash, without a reload
@@ -266,6 +326,8 @@
         return
       }
       readToken()
+      if (formView.hidden) invalidView.focus()
+      else password.focus()
     })
 
     readToken()
@@ -275,4 +337,7 @@
   const resetForm = document.getElementById('resetForm')
   if (forgotForm) initForgot(forgotForm)
   if (resetForm) initReset(resetForm)
+
+  // Last, so the message stays if anything above fails
+  document.getElementById('loadFallback').hidden = true
 })()

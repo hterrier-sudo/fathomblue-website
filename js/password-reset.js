@@ -299,7 +299,7 @@
       if (res.code === 'same_password') {
         // After leaving the page, earlier passwords are forgotten: this may be one of them
         failField(password, maybeChanged && !unconfirmed.size
-          ? "That's already your password. An earlier try may have changed it. Try signing in to the Fathom Blue app with it, or choose a different one."
+          ? "That may already be your password from an earlier try. Choose a different one to finish and sign out your other devices."
           : 'Choose a password that is different from your current one.')
       } else if (res.code === 'weak_password') {
         failField(password, 'That password is too easy to guess. Choose a stronger one.' +

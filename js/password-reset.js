@@ -227,7 +227,7 @@
       if (length < MIN_CHARS) return [password, 'Use at least 10 characters.']
       if (length > MAX) return [password, 'Use no more than 72 characters.']
       if (new TextEncoder().encode(password.value).length > MAX) {
-        return [password, 'That password is too long. Accented letters and emoji count as more than one character.']
+        return [password, 'That password is too long. Accented letters, emoji and some other characters use up more of the 72.']
       }
       if (password.value !== confirm.value) return [confirm, "The two passwords don't match."]
       return null

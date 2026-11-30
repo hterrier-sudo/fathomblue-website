@@ -63,16 +63,20 @@
     el.append(' ', a)
   }
 
-  /* Ties the error text to the field, so moving focus there reads it out */
+  /* Ties the error text to the field, so moving focus there reads it out.
+     A field's own hint (data-hint) stays tied to it, after the error. */
   const setInvalid = (field, message) => {
+    const { hint } = field.dataset
     field.setAttribute('aria-invalid', 'true')
-    field.setAttribute('aria-describedby', message.id)
+    field.setAttribute('aria-describedby', hint ? `${message.id} ${hint}` : message.id)
     field.focus()
   }
 
   const clearInvalid = (field) => {
+    const { hint } = field.dataset
     field.removeAttribute('aria-invalid')
-    field.removeAttribute('aria-describedby')
+    if (hint) field.setAttribute('aria-describedby', hint)
+    else field.removeAttribute('aria-describedby')
   }
 
   /* Looks and acts disabled but keeps keyboard focus, unlike the disabled attribute */
